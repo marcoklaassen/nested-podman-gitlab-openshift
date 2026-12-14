@@ -1,30 +1,9 @@
-# .gitlab-ci.yml for the nested-podman-demo GitLab project.
-#
-# Two stages:
-#   verify   — checks the security environment (SELinux, user namespace, capabilities)
-#   nested-test — runs rootless Podman inside the job pod to prove nested containers work
-#
-# Security model:
-#   - Job pod runs with hostUsers:false (own user namespace, UIDs 0-65535 inside)
-#   - SELinux type: container_engine_t (allows container engine operations)
-#   - Seccomp: Unconfined (Seccomp:0) for full syscall access
-#   - No privileged flag needed; isolation via user namespace
-#
-# Known limitation (OCP 4.21):
-#   - SELinux has a dontaudit rule that silently blocks container_engine_t from mounting
-#     the proc filesystem inside nested user namespaces. This means the standard
-#     `podman run` (which mounts a fresh /proc for each container) fails.
-#   - Workaround: `--pid=host` shares the pod's PID namespace so no proc mount is needed.
-#   - Proper fix: apply optional/02-machineconfig-selinux-container-engine-proc.yaml
-#     (MachineConfig that loads a SELinux allow module for container_engine_t proc mounts).
-#     That fix requires a node drain/reboot on OCP.
+include:
+  - local: .gitlab/ci/podman-setup.yml
 
 stages:
   - verify
   - nested-test
-
-variables:
-  HOME: /tmp
 
 verify-environment:
   stage: verify
@@ -50,33 +29,6 @@ nested-podman-test:
   tags:
     - nested-podman
   image: image-registry.openshift-image-registry.svc:5000/gitlab/podman-builder:latest
-  variables:
-    CONTAINERS_CONF: /home/builder/.config/containers/containers.conf
-  before_script:
-    - CURRENT_UID=$(id -u)
-    - |
-      if ! getent passwd $CURRENT_UID >/dev/null 2>&1; then
-        echo "builder:x:$CURRENT_UID:0:Builder:/home/builder:/bin/bash" >> /etc/passwd
-      fi
-    - USERNAME=$(id -un)
-    - |
-      # subuid/subgid must be within the pod user namespace range (0-65535).
-      # With hostUsers:false the pod gets its own user namespace where only UIDs
-      # 0-65535 are defined. Ranges starting at 100000+ are outside this range
-      # and newuidmap rejects them. Use two ranges that exclude the builder's own
-      # UID to avoid overlap in the uid_map.
-      if [ "$CURRENT_UID" -gt 0 ]; then
-        printf '%s:1:%d\n%s:%d:%d\n' \
-          "$USERNAME" "$((CURRENT_UID - 1))" \
-          "$USERNAME" "$((CURRENT_UID + 1))" "$((65534 - CURRENT_UID))" \
-          > /etc/subuid
-        cp /etc/subuid /etc/subgid
-      else
-        echo "$USERNAME:1:65534" > /etc/subuid
-        echo "$USERNAME:1:65534" > /etc/subgid
-      fi
-    - mkdir -p /tmp/run-$CURRENT_UID
-    - export XDG_RUNTIME_DIR=/tmp/run-$CURRENT_UID
   script:
     - echo "=== Runtime identity ==="
     - id
@@ -84,15 +36,9 @@ nested-podman-test:
     - echo "=== SELinux context ==="
     - cat /proc/self/attr/current 2>/dev/null || echo N/A
     - grep Seccomp /proc/self/status
-    - cat /etc/subuid
     - echo "=== Podman version ==="
     - podman version
-    - echo "=== Podman info ==="
-    - podman info --format "Rootless={{.Host.Security.Rootless}} Driver={{.Store.GraphDriverName}}"
-    - echo "=== Running nested container ==="
-    # --pid=host: share the pod PID namespace so crun doesn't need to mount proc.
-    # Needed as long as the SELinux dontaudit rule blocks container_engine_t proc
-    # filesystem mounts. Apply optional/02-machineconfig-selinux-container-engine-proc.yaml
-    # to fix this properly and remove the --pid=host flag.
-    - podman run --rm --network=none --pid=host registry.access.redhat.com/ubi9/ubi-micro:latest echo "nested podman works"
+    - echo "=== Running nested container (no --pid=host) ==="
+    - podman run --rm --network=none registry.access.redhat.com/ubi9/ubi-micro:latest \
+        echo "nested-container-works"
     - echo "=== SUCCESS ==="

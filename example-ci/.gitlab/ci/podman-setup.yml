@@ -1,0 +1,11 @@
+default:
+  before_script:
+    - mkdir -p /run/user/1000 /tmp/podman
+    - export XDG_RUNTIME_DIR=/run/user/1000
+    - nohup podman system service --time=0 unix:///tmp/podman/podman.sock \
+        >/tmp/podman/podman.log 2>&1 &
+    - disown
+    - for i in $(seq 1 20); do
+        podman --url unix:///tmp/podman/podman.sock version >/dev/null 2>&1 \
+          && break; sleep 0.5;
+      done
