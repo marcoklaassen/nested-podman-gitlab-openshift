@@ -1,0 +1,8 @@
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Ignore placeholder runner token in example secret manifest"
+regexes = [
+    '''glrt-REPLACE_ME_WITH_ACTUAL_RUNNER_TOKEN''',
+]
