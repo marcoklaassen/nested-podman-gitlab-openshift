@@ -1,0 +1,18 @@
+# Namespace-scoped Role that grants 'use' on the gitlab-runner-nested SCC.
+# Scoping to the gitlab namespace is sufficient — job pods only run here.
+# OpenShift's admission controller honours namespace-scoped Role/RoleBinding
+# for SCC access when the pod is created in the same namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: use-gitlab-runner-nested
+  namespace: gitlab
+rules:
+  - apiGroups:
+      - security.openshift.io
+    resourceNames:
+      - gitlab-runner-nested
+    resources:
+      - securitycontextconstraints
+    verbs:
+      - use

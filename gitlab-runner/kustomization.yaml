@@ -5,8 +5,8 @@ resources:
   - 01-serviceaccount-manager.yaml
   - 02-serviceaccount-jobs.yaml
   - 02b-scc-jobs.yaml
-  - 02c-scc-clusterrole.yaml
-  - 03-scc-clusterrolebinding-jobs.yaml
+  - 02c-scc-role.yaml
+  - 03-scc-rolebinding-jobs.yaml
   - 04-role.yaml
   - 05-rolebinding.yaml
   - 06-configmap.yaml
