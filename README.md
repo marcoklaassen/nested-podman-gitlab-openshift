@@ -39,7 +39,7 @@ Output from a live CI job pod on OCP 4.21:
          0 3591962624      65536
 ```
 
-This means: UID 0 inside the pod = UID 3,591,962,624 on the host node. That host UID is auto-assigned by OCP per pod and owns no files, no devices, and no network sockets on the node.
+This means: UID 0 inside the pod = UID 3591962624 on the host node. That host UID is auto-assigned by OCP per pod and owns no files, no devices, and no network sockets on the node.
 
 **Proof from the host node — debug the node where the pod is scheduled:**
 
