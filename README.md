@@ -178,7 +178,7 @@ This rejection is enforced by the OpenShift API server before the pod ever reach
 
 By default, CRI-O applies masking bind-mounts over sensitive `/proc` entries (`/proc/kcore`, `/proc/sysrq-trigger`, etc.) to prevent containers from triggering host-level kernel actions. With `procMount: Unmasked`, those masks are removed so nested containers can mount their own `/proc`.
 
-This is safe **because** the pod is in a user namespace. Any access to `/proc` entries from inside the user namespace is limited by the UID remapping — the kernel enforces ownership checks against the mapped host UID (3,591,962,624), which owns nothing on the host. Reading `/proc/kcore` from inside the pod returns data scoped to the pod's user namespace, not the host's physical memory.
+This is safe **because** the pod is in a user namespace. Any access to `/proc` entries from inside the user namespace is limited by the UID remapping — the kernel enforces ownership checks against the mapped host UID (3591962624), which owns nothing on the host. Reading `/proc/kcore` from inside the pod returns data scoped to the pod's user namespace, not the host's physical memory.
 
 **Proof:**
 
