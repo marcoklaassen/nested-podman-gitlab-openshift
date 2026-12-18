@@ -60,7 +60,7 @@ userNamespaceLevel: RequirePodLevel
 seLinuxContext:
   type: MustRunAs
   seLinuxOptions:
-    type: spc_t
+    type: container_engine_t
 seccompProfiles:
   - '*'
 supplementalGroups:
