@@ -58,9 +58,7 @@ runAsUser:
   type: RunAsAny
 userNamespaceLevel: RequirePodLevel
 seLinuxContext:
-  type: MustRunAs
-  seLinuxOptions:
-    type: container_engine_t
+  type: RunAsAny
 seccompProfiles:
   - '*'
 supplementalGroups:
