@@ -20,9 +20,15 @@ default:
       cat > "${HOME}/bin/newuidmap" << 'WRAPPER'
       #!/bin/bash
       PID="$1"; shift
+      LOG=/tmp/newuidmap-debug.log
+      echo "newuidmap: PID=$PID args=$*" >> $LOG
+      grep "Cap" /proc/self/status >> $LOG 2>&1
       content=""
       while [ "$#" -ge 3 ]; do content="${content}${1} ${2} ${3}\n"; shift 3; done
       printf "$content" > /proc/$PID/uid_map
+      RESULT=$?
+      echo "newuidmap: write exit=$RESULT content='$content'" >> $LOG
+      exit $RESULT
       WRAPPER
     - chmod +x "${HOME}/bin/newuidmap"
     - |
@@ -33,9 +39,12 @@ default:
       while [ "$#" -ge 3 ]; do content="${content}${1} ${2} ${3}\n"; shift 3; done
       echo deny > /proc/$PID/setgroups 2>/dev/null || true
       printf "$content" > /proc/$PID/gid_map
+      exit $?
       WRAPPER
     - chmod +x "${HOME}/bin/newgidmap"
     - printf '[engine]\nnew_uid_map = "%s/bin/newuidmap"\nnew_gid_map = "%s/bin/newgidmap"\n' "${HOME}" "${HOME}" > "${HOME}/.config/containers/containers.conf"
+    - echo "containers.conf:"; cat "${HOME}/.config/containers/containers.conf"
+    - echo "Shell caps:"; grep Cap /proc/self/status
     # Use overlay + fuse-overlayfs (same driver as DevSpaces; /dev/fuse exposed by
     # the io.kubernetes.cri-o.Devices annotation in the runner config).
     # ignore_chown_errors: newuidmap can't apply sub-UID ranges in nested user namespaces
@@ -52,3 +61,4 @@ default:
     - podman --url unix:///tmp/podman/podman.sock version || (cat /tmp/podman/podman.log; exit 1)
     # Verify the uid_map wrapper gives full 2-entry mapping (not just 0 1000 1):
     - podman unshare -- cat /proc/self/uid_map
+    - echo "newuidmap debug log:"; cat /tmp/newuidmap-debug.log 2>/dev/null || echo "(no log yet)"
