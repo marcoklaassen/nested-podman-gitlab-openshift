@@ -20,3 +20,7 @@ default:
     # Wait up to 30 s; fail fast with the Podman log if it never appears.
     - for i in $(seq 1 30); do podman --url unix:///tmp/podman/podman.sock version >/dev/null 2>&1 && break; sleep 1; done
     - podman --url unix:///tmp/podman/podman.sock version || (cat /tmp/podman/podman.log; exit 1)
+    # Diagnostics: confirm socket path, env vars Testcontainers will see, and podman info.
+    - echo "DOCKER_HOST=$DOCKER_HOST"
+    - ls -la /tmp/podman/podman.sock
+    - podman info --format '{{.Host.RemoteSocket.Path}} uid={{.Host.Security.Labels}} rootless={{.Host.Security.Rootless}}'
