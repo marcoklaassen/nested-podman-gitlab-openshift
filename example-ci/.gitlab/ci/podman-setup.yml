@@ -11,10 +11,10 @@ default:
     # but writing them explicitly here is safe and handles edge cases.
     - grep -q "^root:" /etc/subuid 2>/dev/null || echo "root:100000:65536" >> /etc/subuid
     - grep -q "^root:" /etc/subgid 2>/dev/null || echo "root:100000:65536" >> /etc/subgid
-    - nohup podman system service --time=0 unix:///tmp/podman/podman.sock \
-        >/tmp/podman/podman.log 2>&1 &
+    # Start Podman socket — single line to avoid YAML folding the backslash
+    # continuation into a literal space argument that breaks the command.
+    - nohup podman system service --time=0 unix:///tmp/podman/podman.sock >/tmp/podman/podman.log 2>&1 &
     - disown
-    - for i in $(seq 1 20); do
-        podman --url unix:///tmp/podman/podman.sock version >/dev/null 2>&1 \
-          && break; sleep 0.5;
-      done
+    # Wait up to 30 s; fail fast with the Podman log if it never appears.
+    - for i in $(seq 1 30); do podman --url unix:///tmp/podman/podman.sock version >/dev/null 2>&1 && break; sleep 1; done
+    - podman --url unix:///tmp/podman/podman.sock version || (cat /tmp/podman/podman.log; exit 1)
