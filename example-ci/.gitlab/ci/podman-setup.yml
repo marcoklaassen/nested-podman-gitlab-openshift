@@ -5,10 +5,9 @@ default:
     # Diagnostics — uid_map confirms pod user namespace; container_engine_t is expected.
     - cat /proc/self/uid_map
     - cat /proc/self/attr/current 2>/dev/null || true
-    # subuid/subgid: Podman 4.3+ reads ~/.config/containers/subuid before /etc/subuid,
-    # bypassing /etc/subuid entirely when this file exists. Use username (not numeric UID)
-    # so newuidmap matches the entry by name. Range 1001-65534 stays within the pod user
-    # namespace (0-65535); UIDs >= 65536 are rejected by the kernel.
+    # subuid/subgid: Podman 4.3+ reads ~/.config/containers/subuid before /etc/subuid.
+    # Use username (not numeric UID) so newuidmap matches by name.
+    # Range 1001-65534 stays within the pod user namespace (0-65535).
     - mkdir -p "${HOME}/.config/containers"
     - echo "$(id -nu):1001:64534" > "${HOME}/.config/containers/subuid"
     - echo "$(id -nu):1001:64534" > "${HOME}/.config/containers/subgid"
@@ -16,19 +15,20 @@ default:
     - ls -la /usr/bin/newuidmap /usr/bin/newgidmap; getcap /usr/bin/newuidmap /usr/bin/newgidmap || true
     - grep Cap /proc/self/status
     - cat /etc/subuid; cat /etc/subgid
-    # Use overlay + fuse-overlayfs (same driver as DevSpaces; /dev/fuse exposed by
-    # the io.kubernetes.cri-o.Devices annotation in the runner config).
-    # ignore_chown_errors: newuidmap can't apply sub-UID ranges in nested user namespaces
-    # (SUID is ignored, file caps not effective), so the inner unpack user namespace only
-    # maps GID 0. Files like /etc/shadow (0:42) fail lchown with EINVAL. Ignoring chown
-    # errors lets the layer unpack succeed; Podman remaps ownership at run time via the
-    # container's user namespace anyway.
+    # overlay + fuse-overlayfs (/dev/fuse exposed by io.kubernetes.cri-o.Devices annotation).
+    # ignore_chown_errors: inner layer extraction may lchown to UIDs outside the mapped range.
     - printf '[storage]\ndriver = "overlay"\n[storage.options]\nignore_chown_errors = "true"\n[storage.options.overlay]\nmount_program = "/usr/bin/fuse-overlayfs"\n' > "${HOME}/.config/containers/storage.conf"
+    # userns=host: inner containers run in the pod user namespace (UIDs 0-65535 all valid).
+    # This avoids newuidmap writing an extended uid_map for each container, which currently
+    # fails (the reason appears in the debug output below). With pod UIDs 0-65535 available,
+    # the postgres:14 entrypoint can chown to UID 999 without receiving EINVAL.
+    - printf '[containers]\nuserns = "host"\n' > "${HOME}/.config/containers/containers.conf"
     # Start Podman socket.
     - nohup podman system service --time=0 unix:///tmp/podman/podman.sock >/tmp/podman/podman.log 2>&1 &
     - disown
     # Wait up to 30 s; fail fast with the Podman log if it never appears.
     - for i in $(seq 1 30); do podman --url unix:///tmp/podman/podman.sock version >/dev/null 2>&1 && break; sleep 1; done
     - podman --url unix:///tmp/podman/podman.sock version || (cat /tmp/podman/podman.log; exit 1)
-    # Verify inner user namespace gets the full sub-UID range (not just 0 1000 1):
-    - podman --log-level=debug unshare -- sh -c 'echo "uid_map:"; cat /proc/self/uid_map; echo "gid_map:"; cat /proc/self/gid_map; id' 2>&1 | grep -v "^time="
+    # Debug: show uid_map inside podman unshare — Podman 5.x prefixes every debug line with
+    # "time=" so do NOT grep; without filtering we see the actual newuidmap call and result.
+    - podman --log-level=debug unshare -- sh -c 'echo "uid_map:"; cat /proc/self/uid_map; echo "gid_map:"; cat /proc/self/gid_map; id' 2>&1
