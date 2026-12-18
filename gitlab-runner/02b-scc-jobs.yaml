@@ -58,7 +58,9 @@ runAsUser:
   type: RunAsAny
 userNamespaceLevel: RequirePodLevel
 seLinuxContext:
-  type: RunAsAny
+  type: MustRunAs
+  seLinuxOptions:
+    type: spc_t
 seccompProfiles:
   - '*'
 supplementalGroups:
