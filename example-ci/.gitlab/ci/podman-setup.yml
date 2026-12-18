@@ -5,15 +5,21 @@ default:
     # Install Podman if the job image does not ship it (e.g. ubi9/openjdk-21).
     # shadow-utils provides newuidmap/newgidmap needed for user-namespace setup.
     - command -v podman >/dev/null 2>&1 || microdnf install -y podman shadow-utils --nodocs --setopt=install_weak_deps=0
-    # subuid/subgid: range MUST be within the pod user namespace (0-65535).
-    # The custom builder image bakes root:100000:65536 which is out of range
-    # inside the CRI-O user namespace and causes uid_map writes to fail.
+    # Diagnostics — printed in the job log to aid future debugging.
+    - echo "=== uid_map ===" && cat /proc/self/uid_map
+    - echo "=== gid_map ===" && cat /proc/self/gid_map
+    - grep -E "^(CapPrm|CapEff|CapBnd|Uid|Gid):" /proc/self/status
+    - unshare --user echo "user-ns OK" || echo "user-ns FAILED (blocked by kernel/seccomp)"
     - echo "root:1:65535" > /etc/subuid
     - echo "root:1:65535" > /etc/subgid
-    # Use fuse-overlayfs for storage (kernel overlay cannot stack inside a container).
-    - printf '[storage]\ndriver = "overlay"\n[storage.options]\nmount_program = "/usr/bin/fuse-overlayfs"\n' > /etc/containers/storage.conf
+    # Restore SUID bit on newuidmap/newgidmap in case CRI-O stripped it.
+    - chmod u+s /usr/bin/newuidmap /usr/bin/newgidmap 2>/dev/null || true
+    # VFS storage driver: no overlay or user-namespace manipulation needed
+    # during storage initialisation (overlay + fuse-overlayfs trigger a
+    # user-namespace uid_map write that fails with EPERM in this environment).
+    - printf '[storage]\ndriver = "vfs"\n' > /etc/containers/storage.conf
     # userns=host: share the pod user namespace with containers rather than
-    # creating a deeper nested namespace, which simplifies the UID mapping.
+    # creating a deeper nested namespace.
     - printf '[containers]\nuserns = "host"\n' > /etc/containers/containers.conf
     # Start Podman socket — single line to avoid YAML folding a backslash
     # continuation into a literal space argument that breaks the command.
