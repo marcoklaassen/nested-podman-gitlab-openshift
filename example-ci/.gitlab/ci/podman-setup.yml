@@ -9,42 +9,19 @@ default:
     # bypassing /etc/subuid entirely when this file exists. Use username (not numeric UID)
     # so newuidmap matches the entry by name. Range 1001-65534 stays within the pod user
     # namespace (0-65535); UIDs >= 65536 are rejected by the kernel.
-    - mkdir -p "${HOME}/.config/containers" "${HOME}/bin"
+    - mkdir -p "${HOME}/.config/containers"
     - echo "$(id -nu):1001:64534" > "${HOME}/.config/containers/subuid"
     - echo "$(id -nu):1001:64534" > "${HOME}/.config/containers/subgid"
-    # newuidmap/newgidmap wrappers: SUID is ignored in a pod user namespace so the
-    # system newuidmap can't authorise sub-UID ranges. With CAP_SETUID/CAP_SETGID in
-    # the POD user namespace, the kernel allows direct writes to /proc/PID/uid_map of
-    # child user namespaces (kernel: ns_capable(new_ns->parent, CAP_SETUID) check).
+    # Diagnose newuidmap to understand why sub-UID range isn't applied.
+    - ls -la /usr/bin/newuidmap; getcap /usr/bin/newuidmap || true
+    - grep Cap /proc/self/status
     - |
-      cat > "${HOME}/bin/newuidmap" << 'WRAPPER'
-      #!/bin/bash
-      PID="$1"; shift
-      LOG=/tmp/newuidmap-debug.log
-      echo "newuidmap: PID=$PID args=$*" >> $LOG
-      grep "Cap" /proc/self/status >> $LOG 2>&1
-      content=""
-      while [ "$#" -ge 3 ]; do content="${content}${1} ${2} ${3}\n"; shift 3; done
-      printf "$content" > /proc/$PID/uid_map
-      RESULT=$?
-      echo "newuidmap: write exit=$RESULT content='$content'" >> $LOG
-      exit $RESULT
-      WRAPPER
-    - chmod +x "${HOME}/bin/newuidmap"
-    - |
-      cat > "${HOME}/bin/newgidmap" << 'WRAPPER'
-      #!/bin/bash
-      PID="$1"; shift
-      content=""
-      while [ "$#" -ge 3 ]; do content="${content}${1} ${2} ${3}\n"; shift 3; done
-      echo deny > /proc/$PID/setgroups 2>/dev/null || true
-      printf "$content" > /proc/$PID/gid_map
-      exit $?
-      WRAPPER
-    - chmod +x "${HOME}/bin/newgidmap"
-    - printf '[engine]\nnew_uid_map = "%s/bin/newuidmap"\nnew_gid_map = "%s/bin/newgidmap"\n' "${HOME}" "${HOME}" > "${HOME}/.config/containers/containers.conf"
-    - echo "containers.conf:"; cat "${HOME}/.config/containers/containers.conf"
-    - echo "Shell caps:"; grep Cap /proc/self/status
+      unshare --user -- sleep 60 &
+      TEST_PID=$!; sleep 1
+      echo "Direct newuidmap test for PID $TEST_PID:"
+      /usr/bin/newuidmap $TEST_PID 0 1000 1 1 1001 64534; echo "newuidmap exit: $?"
+      cat /proc/$TEST_PID/uid_map
+      kill $TEST_PID 2>/dev/null || true
     # Use overlay + fuse-overlayfs (same driver as DevSpaces; /dev/fuse exposed by
     # the io.kubernetes.cri-o.Devices annotation in the runner config).
     # ignore_chown_errors: newuidmap can't apply sub-UID ranges in nested user namespaces
@@ -59,6 +36,5 @@ default:
     # Wait up to 30 s; fail fast with the Podman log if it never appears.
     - for i in $(seq 1 30); do podman --url unix:///tmp/podman/podman.sock version >/dev/null 2>&1 && break; sleep 1; done
     - podman --url unix:///tmp/podman/podman.sock version || (cat /tmp/podman/podman.log; exit 1)
-    # Verify the uid_map wrapper gives full 2-entry mapping (not just 0 1000 1):
+    # Verify inner user namespace gets the full sub-UID range (not just 0 1000 1):
     - podman unshare -- cat /proc/self/uid_map
-    - echo "newuidmap debug log:"; cat /tmp/newuidmap-debug.log 2>/dev/null || echo "(no log yet)"
