@@ -8,13 +8,13 @@ RUN microdnf install -y podman shadow-utils --nodocs --setopt=install_weak_deps=
     microdnf clean all && \
     rm -rf /var/cache /var/lib/dnf
 
-# Pre-configure subuid/subgid so rootless Podman can create user namespaces
-# for nested container layer extraction (fuse-overlayfs) and runtime.
-# Without these, images like postgres:alpine fail at unpack time because files
-# owned by e.g. GID 42 (shadow group in Alpine) cannot be mapped into the
-# user namespace.
-RUN echo "root:100000:65536" >> /etc/subuid && \
-    echo "root:100000:65536" >> /etc/subgid
+# Pre-configure subuid/subgid within the CRI-O user namespace range (0-65535).
+# A range starting at 100000 is out of range inside the pod user namespace
+# (which only spans 0-65535) and causes uid_map writes to fail with EPERM.
+# The podman-setup.yml before_script overwrites these at job start, but
+# baking the correct values avoids relying on that fallback.
+RUN echo "root:1:65535" > /etc/subuid && \
+    echo "root:1:65535" > /etc/subgid
 
 # Stay as root: safe because hostUsers:false (SCC userNamespaceLevel:RequirePodLevel)
 # creates a Linux user namespace where UID 0 maps to an unprivileged host UID.

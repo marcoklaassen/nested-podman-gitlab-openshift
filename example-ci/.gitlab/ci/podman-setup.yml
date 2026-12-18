@@ -1,17 +1,21 @@
 default:
   before_script:
-    - mkdir -p /run/user/1000 /tmp/podman
-    - export XDG_RUNTIME_DIR=/run/user/1000
+    - mkdir -p /run/user/0 /tmp/podman /etc/containers
+    - export XDG_RUNTIME_DIR=/run/user/0
     # Install Podman if the job image does not ship it (e.g. ubi9/openjdk-21).
     # shadow-utils provides newuidmap/newgidmap needed for user-namespace setup.
     - command -v podman >/dev/null 2>&1 || microdnf install -y podman shadow-utils --nodocs --setopt=install_weak_deps=0
-    # subuid/subgid: without these Podman cannot create user namespaces for
-    # nested container layer extraction (fuse-overlayfs) and runtime.
-    # CRI-O writes them automatically with hostUsers:false on most versions,
-    # but writing them explicitly here is safe and handles edge cases.
-    - grep -q "^root:" /etc/subuid 2>/dev/null || echo "root:100000:65536" >> /etc/subuid
-    - grep -q "^root:" /etc/subgid 2>/dev/null || echo "root:100000:65536" >> /etc/subgid
-    # Start Podman socket — single line to avoid YAML folding the backslash
+    # subuid/subgid: range MUST be within the pod user namespace (0-65535).
+    # The custom builder image bakes root:100000:65536 which is out of range
+    # inside the CRI-O user namespace and causes uid_map writes to fail.
+    - echo "root:1:65535" > /etc/subuid
+    - echo "root:1:65535" > /etc/subgid
+    # Use fuse-overlayfs for storage (kernel overlay cannot stack inside a container).
+    - printf '[storage]\ndriver = "overlay"\n[storage.options]\nmount_program = "/usr/bin/fuse-overlayfs"\n' > /etc/containers/storage.conf
+    # userns=host: share the pod user namespace with containers rather than
+    # creating a deeper nested namespace, which simplifies the UID mapping.
+    - printf '[containers]\nuserns = "host"\n' > /etc/containers/containers.conf
+    # Start Podman socket — single line to avoid YAML folding a backslash
     # continuation into a literal space argument that breaks the command.
     - nohup podman system service --time=0 unix:///tmp/podman/podman.sock >/tmp/podman/podman.log 2>&1 &
     - disown
