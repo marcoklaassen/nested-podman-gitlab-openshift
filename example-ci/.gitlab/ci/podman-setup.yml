@@ -1,26 +1,21 @@
 default:
   before_script:
-    - mkdir -p /run/user/0 /tmp/podman /etc/containers
-    - export XDG_RUNTIME_DIR=/run/user/0
-    # Install Podman if the job image does not ship it (e.g. ubi9/openjdk-21).
-    # shadow-utils provides newuidmap/newgidmap needed for user-namespace setup.
-    - command -v podman >/dev/null 2>&1 || microdnf install -y podman shadow-utils --nodocs --setopt=install_weak_deps=0
-    # Diagnostics — confirm the SELinux context and capabilities in job logs.
+    - mkdir -p /run/user/$(id -u) /tmp/podman
+    - export XDG_RUNTIME_DIR=/run/user/$(id -u)
+    # Diagnostics — uid_map confirms pod user namespace; container_engine_t is expected.
     - cat /proc/self/uid_map
-    - grep -E "^(CapPrm|CapEff|Seccomp):" /proc/self/status
     - cat /proc/self/attr/current 2>/dev/null || true
-    # subuid/subgid: range within the pod user namespace (0-65535).
-    - echo "root:1:65535" > /etc/subuid
-    - echo "root:1:65535" > /etc/subgid
-    # Write storage.conf BEFORE any Podman invocation so the first Podman run
-    # does not create a SQLite database with the overlay driver, which would
-    # then override the VFS setting on subsequent runs in the same job.
-    - printf '[storage]\ndriver = "vfs"\n' > /etc/containers/storage.conf
-    # Delete any stale Podman storage database left from earlier diagnostic
-    # Podman invocations (e.g. a failed podman unshare call that inited overlay).
-    - rm -rf /var/lib/containers/storage
-    # Start Podman socket with debug logging so the full error is visible on failure.
-    - nohup podman --log-level=debug system service --time=0 unix:///tmp/podman/podman.sock >/tmp/podman/podman.log 2>&1 &
+    # subuid/subgid: Podman 4.3+ reads ~/.config/containers/subuid before /etc/subuid.
+    # Writing here works for any non-root UID without requiring root access.
+    # Range 1001:64534 stays within the pod user namespace (0-65535).
+    - mkdir -p "${HOME}/.config/containers"
+    - echo "$(id -u):1001:64534" > "${HOME}/.config/containers/subuid"
+    - echo "$(id -u):1001:64534" > "${HOME}/.config/containers/subgid"
+    # Use overlay + fuse-overlayfs (same driver as DevSpaces; /dev/fuse exposed by
+    # the io.kubernetes.cri-o.Devices annotation in the runner config).
+    - printf '[storage]\ndriver = "overlay"\n[storage.options.overlay]\nmount_program = "/usr/bin/fuse-overlayfs"\n' > "${HOME}/.config/containers/storage.conf"
+    # Start Podman socket.
+    - nohup podman system service --time=0 unix:///tmp/podman/podman.sock >/tmp/podman/podman.log 2>&1 &
     - disown
     # Wait up to 30 s; fail fast with the Podman log if it never appears.
     - for i in $(seq 1 30); do podman --url unix:///tmp/podman/podman.sock version >/dev/null 2>&1 && break; sleep 1; done

@@ -2,30 +2,38 @@ FROM registry.access.redhat.com/ubi9/openjdk-21:latest
 
 USER root
 
-# Install Podman and shadow-utils (newuidmap/newgidmap) at image build time.
-# This avoids a 2-5 minute microdnf install on every CI pipeline run.
-RUN microdnf install -y podman shadow-utils --nodocs --setopt=install_weak_deps=0 && \
+# Install Podman, shadow-utils (newuidmap/newgidmap), and fuse-overlayfs.
+# fuse-overlayfs is the overlay storage driver for rootless Podman inside a pod
+# user namespace — the same driver DevSpaces uses (container-run SCC).
+RUN microdnf install -y podman shadow-utils fuse-overlayfs --nodocs --setopt=install_weak_deps=0 && \
     microdnf clean all && \
     rm -rf /var/cache /var/lib/dnf
 
-# Pre-configure subuid/subgid within the CRI-O user namespace range (0-65535).
-# A range starting at 100000 is out of range inside the pod user namespace
-# (which only spans 0-65535) and causes uid_map writes to fail with EPERM.
-# The podman-setup.yml before_script overwrites these at job start, but
-# baking the correct values avoids relying on that fallback.
-RUN echo "root:1:65535" > /etc/subuid && \
-    echo "root:1:65535" > /etc/subgid
+# subuid/subgid for UID 1000 within the CRI-O pod user namespace range (0-65535).
+# Podman running as UID 1000 reads this for newuidmap/newgidmap.
+RUN echo "1000:1001:64534" > /etc/subuid && \
+    echo "1000:1001:64534" > /etc/subgid
 
-# Stay as root: safe because hostUsers:false (SCC userNamespaceLevel:RequirePodLevel)
-# creates a Linux user namespace where UID 0 maps to an unprivileged host UID.
+# Use overlay + fuse-overlayfs as the default storage driver (system-wide).
+# The podman-setup.yml before_script writes the same config to ~/.config/containers/
+# which takes precedence — this is a fallback and documentation of intent.
+RUN printf '[storage]\ndriver = "overlay"\n[storage.options.overlay]\nmount_program = "/usr/bin/fuse-overlayfs"\n' \
+    > /etc/containers/storage.conf
+
+# Run as UID 1000 so Podman takes the rootless code path (via newuidmap with
+# CAP_SETUID). Running as UID 0 causes Podman to bypass newuidmap and write
+# uid_map directly — a write that container_engine_t SELinux does not permit.
+# This matches the DevSpaces container-run SCC (runAsUser: MustRunAs uid: 1000).
+RUN useradd -u 1000 -m podman-user 2>/dev/null || usermod -u 1000 -d /home/podman-user $(id -nu 1000 2>/dev/null || echo existing) 2>/dev/null || true
+
+USER 1000
+
+# To build and push to the OCP internal registry (run from example-ci/ directory):
+#   oc start-build gitlab-ci-java21-podman --from-dir=. --follow -n gitlab
 #
-# To build and push to the OCP internal registry:
+# Or manually:
 #   REGISTRY=default-route-openshift-image-registry.apps.<cluster>
 #   podman build --platform linux/amd64 \
 #     -f Dockerfile.gitlab-ci-java21-podman \
 #     -t $REGISTRY/gitlab/gitlab-ci-java21-podman:latest .
 #   podman push $REGISTRY/gitlab/gitlab-ci-java21-podman:latest
-#
-# Or build in-cluster with OpenShift BuildConfig:
-#   oc new-build --name=gitlab-ci-java21-podman \
-#     --dockerfile="$(cat Dockerfile.gitlab-ci-java21-podman)" -n gitlab
