@@ -66,11 +66,14 @@ data:
       [runners.kubernetes.build_container_security_context.capabilities]
         add = ["SETUID", "SETGID", "CHOWN"]
 
-      # spc_t (super-privileged container) is required for uid_map writes.
-      # container_engine_t does not include an allow rule for uid_map files
-      # (which have a different SELinux type than setgroups), so the kernel
-      # returns EPERM and podman system service cannot initialise rootless mode.
-      [runners.kubernetes.build_container_security_context.selinux_options]
+      # spc_t is required for uid_map writes: container_t/container_engine_t
+      # do not include an SELinux allow rule for uid_map files (which have a
+      # different type than setgroups), so the kernel returns EPERM and Podman
+      # cannot initialise rootless storage mode.
+      # NOTE: selinux_options is only supported in pod_security_context in
+      # GitLab Runner 19.6, not in build_container_security_context. The
+      # pod-level type applies to all containers in the job pod.
+      [runners.kubernetes.pod_security_context.selinux_options]
         type = "spc_t"
 
     [[runners.kubernetes.volumes.empty_dir]]
