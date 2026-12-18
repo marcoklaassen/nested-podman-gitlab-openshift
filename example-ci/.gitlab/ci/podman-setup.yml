@@ -14,12 +14,15 @@ default:
     - echo "$(id -nu):1001:64534" > "${HOME}/.config/containers/subgid"
     # Use overlay + fuse-overlayfs (same driver as DevSpaces; /dev/fuse exposed by
     # the io.kubernetes.cri-o.Devices annotation in the runner config).
-    - printf '[storage]\ndriver = "overlay"\n[storage.options.overlay]\nmount_program = "/usr/bin/fuse-overlayfs"\n' > "${HOME}/.config/containers/storage.conf"
+    # ignore_chown_errors: newuidmap can't apply sub-UID ranges in nested user namespaces
+    # (SUID is ignored, file caps not effective), so the inner unpack user namespace only
+    # maps GID 0. Files like /etc/shadow (0:42) fail lchown with EINVAL. Ignoring chown
+    # errors lets the layer unpack succeed; Podman remaps ownership at run time via the
+    # container's user namespace anyway.
+    - printf '[storage]\ndriver = "overlay"\n[storage.options]\nignore_chown_errors = "true"\n[storage.options.overlay]\nmount_program = "/usr/bin/fuse-overlayfs"\n' > "${HOME}/.config/containers/storage.conf"
     # Start Podman socket.
     - nohup podman system service --time=0 unix:///tmp/podman/podman.sock >/tmp/podman/podman.log 2>&1 &
     - disown
     # Wait up to 30 s; fail fast with the Podman log if it never appears.
     - for i in $(seq 1 30); do podman --url unix:///tmp/podman/podman.sock version >/dev/null 2>&1 && break; sleep 1; done
     - podman --url unix:///tmp/podman/podman.sock version || (cat /tmp/podman/podman.log; exit 1)
-    # Verify inner user namespace has full uid/gid mapping (not just 0→1000):
-    - podman unshare -- sh -c 'cat /proc/self/uid_map; id'

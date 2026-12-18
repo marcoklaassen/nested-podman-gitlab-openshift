@@ -10,7 +10,11 @@ RUN microdnf install -y podman shadow-utils fuse-overlayfs --nodocs --setopt=ins
     rm -rf /var/cache /var/lib/dnf
 
 # Use overlay + fuse-overlayfs as the default storage driver (system-wide).
-RUN printf '[storage]\ndriver = "overlay"\n[storage.options.overlay]\nmount_program = "/usr/bin/fuse-overlayfs"\n' \
+# ignore_chown_errors: in a CRI-O pod user namespace newuidmap can't apply sub-UID
+# ranges (SUID ignored, file caps ineffective in nested ns), so lchown for files like
+# /etc/shadow (0:42) fails with EINVAL. Ignoring chown lets layers unpack; Podman
+# remaps ownership at container run time via the container's own user namespace.
+RUN printf '[storage]\ndriver = "overlay"\n[storage.options]\nignore_chown_errors = "true"\n[storage.options.overlay]\nmount_program = "/usr/bin/fuse-overlayfs"\n' \
     > /etc/containers/storage.conf
 
 # Run as UID 1000 so Podman takes the rootless code path (via newuidmap with
