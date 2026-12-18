@@ -5,12 +5,13 @@ default:
     # Diagnostics — uid_map confirms pod user namespace; container_engine_t is expected.
     - cat /proc/self/uid_map
     - cat /proc/self/attr/current 2>/dev/null || true
-    # subuid/subgid: Podman 4.3+ reads ~/.config/containers/subuid before /etc/subuid.
-    # Writing here works for any non-root UID without requiring root access.
-    # Range 1001:64534 stays within the pod user namespace (0-65535).
+    # subuid/subgid: Podman 4.3+ reads ~/.config/containers/subuid before /etc/subuid,
+    # bypassing /etc/subuid entirely when this file exists. Use username (not numeric UID)
+    # so newuidmap matches the entry by name. Range 1001-65534 stays within the pod user
+    # namespace (0-65535); UIDs >= 65536 are rejected by the kernel.
     - mkdir -p "${HOME}/.config/containers"
-    - echo "$(id -u):1001:64534" > "${HOME}/.config/containers/subuid"
-    - echo "$(id -u):1001:64534" > "${HOME}/.config/containers/subgid"
+    - echo "$(id -nu):1001:64534" > "${HOME}/.config/containers/subuid"
+    - echo "$(id -nu):1001:64534" > "${HOME}/.config/containers/subgid"
     # Use overlay + fuse-overlayfs (same driver as DevSpaces; /dev/fuse exposed by
     # the io.kubernetes.cri-o.Devices annotation in the runner config).
     - printf '[storage]\ndriver = "overlay"\n[storage.options.overlay]\nmount_program = "/usr/bin/fuse-overlayfs"\n' > "${HOME}/.config/containers/storage.conf"
@@ -20,15 +21,5 @@ default:
     # Wait up to 30 s; fail fast with the Podman log if it never appears.
     - for i in $(seq 1 30); do podman --url unix:///tmp/podman/podman.sock version >/dev/null 2>&1 && break; sleep 1; done
     - podman --url unix:///tmp/podman/podman.sock version || (cat /tmp/podman/podman.log; exit 1)
-    # Diagnostics: confirm socket, env vars, user namespace setup, and image pull.
-    - echo "DOCKER_HOST=$DOCKER_HOST"
-    - ls -la /tmp/podman/podman.sock
-    - podman info --format 'storage={{.Store.GraphDriverName}} rootless={{.Host.Security.Rootless}}'
-    - cat /etc/subuid /etc/subgid || true
-    - cat "${HOME}/.config/containers/subuid" "${HOME}/.config/containers/subgid" || true
-    # Test newuidmap/newgidmap via podman unshare (creates inner user namespace):
-    - podman unshare -- sh -c 'echo "Inner user namespace UID map:"; cat /proc/self/uid_map; id'
-    # Pull with debug to see idmapper errors:
-    - podman --log-level=debug pull docker.io/library/postgres:15.2-alpine 2>&1 | grep -E "Error|error|uid|gid|lchown|subuid|subgid|idmap|WARN" | head -40 || true
-    - podman pull docker.io/library/postgres:15.2-alpine || true
-    - podman run --rm docker.io/library/postgres:15.2-alpine echo "Podman container works!"
+    # Verify inner user namespace has full uid/gid mapping (not just 0→1000):
+    - podman unshare -- sh -c 'cat /proc/self/uid_map; id'

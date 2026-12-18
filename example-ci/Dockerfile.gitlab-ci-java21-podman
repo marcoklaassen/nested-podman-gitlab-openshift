@@ -9,14 +9,7 @@ RUN microdnf install -y podman shadow-utils fuse-overlayfs --nodocs --setopt=ins
     microdnf clean all && \
     rm -rf /var/cache /var/lib/dnf
 
-# subuid/subgid for UID 1000 within the CRI-O pod user namespace range (0-65535).
-# Podman running as UID 1000 reads this for newuidmap/newgidmap.
-RUN echo "1000:1001:64534" > /etc/subuid && \
-    echo "1000:1001:64534" > /etc/subgid
-
 # Use overlay + fuse-overlayfs as the default storage driver (system-wide).
-# The podman-setup.yml before_script writes the same config to ~/.config/containers/
-# which takes precedence — this is a fallback and documentation of intent.
 RUN printf '[storage]\ndriver = "overlay"\n[storage.options.overlay]\nmount_program = "/usr/bin/fuse-overlayfs"\n' \
     > /etc/containers/storage.conf
 
@@ -25,6 +18,13 @@ RUN printf '[storage]\ndriver = "overlay"\n[storage.options.overlay]\nmount_prog
 # uid_map directly — a write that container_engine_t SELinux does not permit.
 # This matches the DevSpaces container-run SCC (runAsUser: MustRunAs uid: 1000).
 RUN useradd -u 1000 -m podman-user 2>/dev/null || usermod -u 1000 -d /home/podman-user $(id -nu 1000 2>/dev/null || echo existing) 2>/dev/null || true
+
+# subuid/subgid: written AFTER useradd because useradd appends podman-user:100000:65536
+# which is invalid inside a CRI-O pod user namespace (only UIDs 0-65535 exist).
+# Overwrite with username-keyed entry so Podman finds it by name and newuidmap uses
+# the correct range 1001-65534 (within the pod's 0-65535 user namespace).
+RUN echo "podman-user:1001:64534" > /etc/subuid && \
+    echo "podman-user:1001:64534" > /etc/subgid
 
 # Override openjdk-21's ENV HOME=/home/default — /home/podman-user is owned by UID 1000.
 ENV HOME=/home/podman-user
