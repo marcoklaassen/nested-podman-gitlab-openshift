@@ -59,6 +59,7 @@ data:
       # "proc_mount_type"). Confirmed sufficient in GitLab Runner 19.6+ — no
       # MutatingAdmissionWebhook required.
       [runners.kubernetes.build_container_security_context]
+        run_as_user = 0
         allow_privilege_escalation = true
         proc_mount = "Unmasked"
 
