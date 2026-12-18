@@ -2,6 +2,15 @@ default:
   before_script:
     - mkdir -p /run/user/1000 /tmp/podman
     - export XDG_RUNTIME_DIR=/run/user/1000
+    # Install Podman if the job image does not ship it (e.g. ubi9/openjdk-21).
+    # shadow-utils provides newuidmap/newgidmap needed for user-namespace setup.
+    - command -v podman >/dev/null 2>&1 || microdnf install -y podman shadow-utils --nodocs --setopt=install_weak_deps=0
+    # subuid/subgid: without these Podman cannot create user namespaces for
+    # nested container layer extraction (fuse-overlayfs) and runtime.
+    # CRI-O writes them automatically with hostUsers:false on most versions,
+    # but writing them explicitly here is safe and handles edge cases.
+    - grep -q "^root:" /etc/subuid 2>/dev/null || echo "root:100000:65536" >> /etc/subuid
+    - grep -q "^root:" /etc/subgid 2>/dev/null || echo "root:100000:65536" >> /etc/subgid
     - nohup podman system service --time=0 unix:///tmp/podman/podman.sock \
         >/tmp/podman/podman.log 2>&1 &
     - disown
