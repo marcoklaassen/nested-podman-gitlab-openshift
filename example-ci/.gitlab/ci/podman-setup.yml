@@ -2,41 +2,28 @@ default:
   before_script:
     - mkdir -p /run/user/$(id -u) /tmp/podman
     - export XDG_RUNTIME_DIR=/run/user/$(id -u)
+    # The GitLab runner may leave USER unset or set it to the base-image username
+    # ("default" in UBI9 openjdk). Podman looks up sub-uid ranges by USER value,
+    # but /etc/subuid has the entry keyed to "podman-user" (the UID 1000 account
+    # name in this CI image). Without the correct USER, newuidmap cannot find the
+    # sub-uid range and the inner container's uid_map stays at 0:1000:1 — leaving
+    # UID 999 (postgres) unrepresentable and chown returning EINVAL.
+    - export USER=$(id -nu)
     # Confirm pod user namespace (uid_map) and SELinux context (container_engine_t).
     - cat /proc/self/uid_map
     - cat /proc/self/attr/current 2>/dev/null || true
-    # Verify crun file capabilities are visible inside the pod user namespace.
-    # VFS_CAP_REVISION_3 caps set outside the user namespace are ignored inside it.
-    - getcap /usr/bin/crun || true
-    # overlay + fuse-overlayfs. The job runs as pod UID 0 (user-namespace root), giving
-    # fuse-overlayfs full effective capabilities including CAP_CHOWN so it can correctly
-    # chown any container file to any UID — no uid_map tricks needed.
     - mkdir -p "${HOME}/.config/containers"
     - printf '[storage]\ndriver = "overlay"\n[storage.options]\nignore_chown_errors = "true"\n[storage.options.overlay]\nmount_program = "/usr/bin/fuse-overlayfs"\n' > "${HOME}/.config/containers/storage.conf"
-    # userns=host: inner containers run in the pod's user namespace (no new uid_map).
-    # crun in UBI9 carries no cap_setuid file cap, so userns=host only works when crun
-    # is already pod UID 0 (which it is now — job runs as pod UID 0 = user-ns root).
-    - printf '[containers]\nuserns = "host"\n' > "${HOME}/.config/containers/containers.conf"
-    # Start Podman socket.
+    # Start Podman socket — USER must be correct before Podman daemon starts.
     - nohup podman system service --time=0 unix:///tmp/podman/podman.sock >/tmp/podman/podman.log 2>&1 &
     - disown
     - for i in $(seq 1 30); do podman --url unix:///tmp/podman/podman.sock version >/dev/null 2>&1 && break; sleep 1; done
     - podman --url unix:///tmp/podman/podman.sock version || (cat /tmp/podman/podman.log; exit 1)
-    # Verify userns=host: inner container must show the pod's uid_map (not 0:1000:1).
-    - echo "id=$(id); username=$(id -nu)"
-    - echo "/etc/subuid:"; cat /etc/subuid
-    - echo "/etc/subgid:"; cat /etc/subgid
-    - echo "pod uid_map:"; cat /proc/self/uid_map
-    - echo "crun caps:"; getcap /usr/bin/crun || true
-    # podman info shows whether Podman found subuid entries for this user.
-    - podman info 2>&1 | grep -i 'subuids\|subgids\|IdMappings\|rootless' || true
-    # Default run — does Podman use extended uid_map from /etc/subuid?
-    - podman run --rm docker.io/busybox sh -c 'echo "default uid_map:"; cat /proc/self/uid_map' 2>&1
-    # Explicit subuid range — force Podman to use newuidmap for extended range.
-    - podman run --userns=auto --rm docker.io/busybox sh -c 'echo "auto uid_map:"; cat /proc/self/uid_map' 2>&1 || echo "userns=auto FAILED"
-    # Pre-create PGDATA on the pod tmpfs. The Quarkus Dev Services volume binding
-    # (application.properties) mounts this as /var/lib/postgresql/data inside the
-    # postgres container. Bind mounts bypass fuse-overlayfs: chown calls go directly
-    # to the kernel using the container process's credentials (pod UID 0 via userns=host,
-    # with CAP_CHOWN in the pod user namespace), so chown to UID 999 succeeds.
+    # Verify inner container gets extended uid_map covering UID 999 (postgres user).
+    - podman run --rm docker.io/busybox sh -c 'echo "inner uid_map:"; cat /proc/self/uid_map; id' 2>&1
+    # Pre-create PGDATA on the pod tmpfs. The Quarkus DevServices volume binding
+    # (application.properties) mounts this as /var/lib/postgresql/data. The postgres
+    # init process runs as container UID 0 (CAP_CHOWN in the inner user namespace)
+    # and chowns PGDATA to UID 999. With the extended uid_map, UID 999 is representable
+    # (container UID 999 -> pod UID 1999), so the kernel allows the chown.
     - mkdir -p /tmp/pgdata && chmod 700 /tmp/pgdata
