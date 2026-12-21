@@ -23,21 +23,16 @@ RUN printf '[storage]\ndriver = "overlay"\n[storage.options]\nignore_chown_error
 # This matches the DevSpaces container-run SCC (runAsUser: MustRunAs uid: 1000).
 RUN useradd -u 1000 -m podman-user 2>/dev/null || usermod -u 1000 -d /home/podman-user $(id -nu 1000 2>/dev/null || echo existing) 2>/dev/null || true
 
-# subuid/subgid: written AFTER useradd because useradd appends podman-user:100000:65536
-# which is invalid inside a CRI-O pod user namespace (only UIDs 0-65535 exist).
-# Overwrite with username-keyed entry so Podman finds it by name and newuidmap uses
-# the correct range 1001-65534 (within the pod's 0-65535 user namespace).
+# subuid/subgid: written AFTER useradd because useradd appends a default entry
+# (podman-user:100000:65536) that is invalid inside a CRI-O pod user namespace
+# (only UIDs 0-65535 are available). Overwrite with the correct range so newuidmap
+# can write the extended uid_map (0:1000:1 + 1:1001:64534) for inner containers,
+# making all 65535 container UIDs — including UID 999 (postgres) — representable.
+# IMPORTANT: the CI job's before_script must export USER=$(id -nu) so Podman looks
+# up the sub-uid range by username (podman-user) rather than by USER env ("default"),
+# which is the value the GitLab runner Kubernetes executor inherits from the base image.
 RUN echo "podman-user:1001:64534" > /etc/subuid && \
     echo "podman-user:1001:64534" > /etc/subgid
-
-# Grant crun the file capabilities it needs to start containers without a new user
-# namespace (userns=host in containers.conf). Without cap_setuid=ep, crun (running
-# as pod UID 1000) can't do setuid(0) to start the container process as pod UID 0
-# in the pod's user namespace — userns=host silently falls back to uid_map 0:1000:1,
-# making UIDs like 999 (postgres) non-representable and chown EINVAL.
-# OCP image builds run as privileged (CAP_SETFCAP available), so setcap succeeds here
-# even though it would fail inside the restricted CI job pod.
-RUN setcap cap_setuid,cap_setgid=ep /usr/bin/crun
 
 # Override openjdk-21's ENV HOME=/home/default — /home/podman-user is owned by UID 1000.
 ENV HOME=/home/podman-user
