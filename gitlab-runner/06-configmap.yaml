@@ -52,16 +52,21 @@ data:
         "io.kubernetes.cri-o.Devices" = "/dev/fuse,/dev/net/tun"
 
       # Build container security context.
-      # run_as_user = 1000: run as non-root so Podman takes the rootless code path
-      # using newuidmap/newgidmap. With CAP_SETUID, newuidmap can write uid_map even
-      # inside a pod user namespace (hostUsers:false). Running as UID 0 causes Podman
-      # to skip newuidmap and write uid_map directly — which container_engine_t SELinux
-      # does not permit. This matches how DevSpaces (container-run SCC) configures Podman.
-      # allowPrivilegeEscalation + SETUID/SETGID/CHOWN: required by newuidmap/newgidmap.
-      # proc_mount: sets procMount:Unmasked so CRI-O doesn't mask /proc for the
-      # nested container's private PID namespace.
+      # run_as_user = 0: run as pod UID 0 (root in the pod's user namespace).
+      # With hostUsers:false the pod runs in its own Linux user namespace, so
+      # pod UID 0 is NOT host root — it is the user-namespace root, mapping to a
+      # high host UID assigned by CRI-O. This gives pod UID 0 full effective
+      # capabilities (including CAP_CHOWN) *within the pod namespace*, which means:
+      #   - fuse-overlayfs (pod UID 0) can chown container files to any UID (e.g. 999)
+      #   - crun needs no setuid to start containers without a user namespace
+      #     (userns=host in containers.conf), so inner containers share the pod
+      #     user namespace and also run with effective CAP_CHOWN
+      # Earlier attempts with run_as_user=1000 failed because crun in UBI9 carries
+      # no cap_setuid file capability, so userns=host fell back to uid_map 0:1000:1
+      # making UID 999 (postgres) non-representable and chown EINVAL.
+      # proc_mount: Unmasked so CRI-O doesn't mask /proc for nested containers.
       [runners.kubernetes.build_container_security_context]
-        run_as_user = 1000
+        run_as_user = 0
         allow_privilege_escalation = true
         proc_mount = "Unmasked"
 
