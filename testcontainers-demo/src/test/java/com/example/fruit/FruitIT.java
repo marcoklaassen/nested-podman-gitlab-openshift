@@ -5,9 +5,14 @@ import io.quarkus.test.junit.QuarkusIntegrationTest;
 import io.restassured.http.ContentType;
 import org.junit.jupiter.api.Test;
 
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
@@ -34,18 +39,34 @@ class FruitIT implements DevServicesContext.ContextAware {
 
     @Override
     public void setIntegrationTestContext(DevServicesContext context) {
-        // Quarkus Keycloak DevServices exposes the test-client realm URL under the
-        // "client." prefix key — different from the app's own quarkus.oidc.auth-server-url.
-        // Fallback: construct from keycloak.url + keycloak.realms (also in DevServicesContext).
-        keycloakAuthServerUrl = context.devServicesProperties()
-                .get("client.quarkus.oidc.auth-server-url");
+        Map<String, String> props = context.devServicesProperties();
+
+        // Log available keys to aid future debugging.
+        System.err.println("[FruitIT] DevServicesContext keys: " + props.keySet());
+
+        // Quarkus Keycloak DevServices exposes multiple keys depending on the version.
+        // Try each known key in preference order.
+        keycloakAuthServerUrl = props.get("client.quarkus.oidc.auth-server-url");
+
         if (keycloakAuthServerUrl == null) {
-            String base = context.devServicesProperties().get("keycloak.url");
-            String realms = context.devServicesProperties().getOrDefault("keycloak.realms", "quarkus");
+            keycloakAuthServerUrl = props.get("quarkus.oidc.auth-server-url");
+        }
+
+        if (keycloakAuthServerUrl == null) {
+            String base = props.get("keycloak.url");
             if (base != null) {
-                keycloakAuthServerUrl = base + "/realms/" + realms.split(",")[0].trim();
+                String realm = props.getOrDefault("keycloak.realms", "quarkus").split(",")[0].trim();
+                keycloakAuthServerUrl = base + "/realms/" + realm;
             }
         }
+
+        // Last resort: system properties (Quarkus also injects DevServices config there).
+        if (keycloakAuthServerUrl == null) {
+            keycloakAuthServerUrl = System.getProperty("quarkus.oidc.auth-server-url",
+                    System.getProperty("client.quarkus.oidc.auth-server-url"));
+        }
+
+        System.err.println("[FruitIT] keycloakAuthServerUrl=" + keycloakAuthServerUrl);
     }
 
     // ── Security ──────────────────────────────────────────────────────────────
@@ -113,22 +134,44 @@ class FruitIT implements DevServicesContext.ContextAware {
     }
 
     private String obtainToken(String username, String password) {
-        // keycloakAuthServerUrl is e.g. http://localhost:PORT/realms/quarkus
+        Objects.requireNonNull(keycloakAuthServerUrl,
+            "Keycloak auth server URL could not be resolved from DevServicesContext or system properties");
+
         String tokenEndpoint = keycloakAuthServerUrl + "/protocol/openid-connect/token";
-        // Pass the absolute URL to RestAssured — it overrides the default baseUri.
-        return given()
-            .contentType("application/x-www-form-urlencoded")
-            .formParam("grant_type", "password")
-            .formParam("username", username)
-            .formParam("password", password)
-            .formParam("client_id", "quarkus-client")
-            .formParam("client_secret", "secret")
-        .when()
-            .post(tokenEndpoint)
-        .then()
-            .statusCode(200)
-            .extract()
-            .jsonPath()
-            .getString("access_token");
+        System.err.println("[FruitIT] Requesting token from: " + tokenEndpoint);
+
+        // Use Java's native HttpClient instead of RestAssured to avoid RestAssured
+        // prepending its configured baseUri (the app URL) when the constructed
+        // tokenEndpoint string looks like a relative path.
+        try {
+            String formData = "grant_type=password&username=" + username + "&password=" + password
+                    + "&client_id=quarkus-client&client_secret=secret";
+
+            HttpResponse<String> response = HttpClient.newHttpClient().send(
+                HttpRequest.newBuilder()
+                    .uri(URI.create(tokenEndpoint))
+                    .header("Content-Type", "application/x-www-form-urlencoded")
+                    .POST(HttpRequest.BodyPublishers.ofString(formData))
+                    .build(),
+                HttpResponse.BodyHandlers.ofString()
+            );
+
+            System.err.println("[FruitIT] Token response: " + response.statusCode()
+                + " " + response.body().substring(0, Math.min(120, response.body().length())));
+
+            if (response.statusCode() != 200) {
+                throw new RuntimeException("Token request failed: "
+                    + response.statusCode() + " " + response.body());
+            }
+
+            // Extract access_token from JSON (simple parse — no extra library needed).
+            String body = response.body();
+            int start = body.indexOf("\"access_token\":\"") + 16;
+            int end = body.indexOf("\"", start);
+            return body.substring(start, end);
+
+        } catch (Exception e) {
+            throw new RuntimeException("Failed to obtain token from " + tokenEndpoint, e);
+        }
     }
 }
