@@ -30,6 +30,15 @@ RUN useradd -u 1000 -m podman-user 2>/dev/null || usermod -u 1000 -d /home/podma
 RUN echo "podman-user:1001:64534" > /etc/subuid && \
     echo "podman-user:1001:64534" > /etc/subgid
 
+# Grant crun the file capabilities it needs to start containers without a new user
+# namespace (userns=host in containers.conf). Without cap_setuid=ep, crun (running
+# as pod UID 1000) can't do setuid(0) to start the container process as pod UID 0
+# in the pod's user namespace — userns=host silently falls back to uid_map 0:1000:1,
+# making UIDs like 999 (postgres) non-representable and chown EINVAL.
+# OCP image builds run as privileged (CAP_SETFCAP available), so setcap succeeds here
+# even though it would fail inside the restricted CI job pod.
+RUN setcap cap_setuid,cap_setgid=ep /usr/bin/crun
+
 # Override openjdk-21's ENV HOME=/home/default — /home/podman-user is owned by UID 1000.
 ENV HOME=/home/podman-user
 

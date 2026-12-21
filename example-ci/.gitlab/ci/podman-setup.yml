@@ -21,3 +21,9 @@ default:
     - podman --url unix:///tmp/podman/podman.sock version || (cat /tmp/podman/podman.log; exit 1)
     # Verify userns=host: inner container must show the pod's uid_map (not 0:1000:1).
     - podman run --rm docker.io/busybox sh -c 'echo "inner uid_map:"; cat /proc/self/uid_map; id' 2>&1
+    # Pre-create PGDATA on the pod tmpfs. The Quarkus Dev Services volume binding
+    # (application.properties) mounts this as /var/lib/postgresql/data inside the
+    # postgres container. Bind mounts bypass fuse-overlayfs: chown calls go directly
+    # to the kernel using the container process's credentials (pod UID 0 via userns=host,
+    # with CAP_CHOWN in the pod user namespace), so chown to UID 999 succeeds.
+    - mkdir -p /tmp/pgdata && chmod 700 /tmp/pgdata
