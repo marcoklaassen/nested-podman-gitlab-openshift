@@ -1,0 +1,50 @@
+FROM registry.access.redhat.com/ubi9/openjdk-21:latest
+
+USER root
+
+# Install Podman, shadow-utils (newuidmap/newgidmap), and fuse-overlayfs.
+# fuse-overlayfs is the overlay storage driver for rootless Podman inside a pod
+# user namespace — the same driver DevSpaces uses (container-run SCC).
+RUN microdnf install -y podman shadow-utils fuse-overlayfs --nodocs --setopt=install_weak_deps=0 && \
+    microdnf clean all && \
+    rm -rf /var/cache /var/lib/dnf
+
+# Use overlay + fuse-overlayfs as the default storage driver (system-wide).
+# ignore_chown_errors: in a CRI-O pod user namespace newuidmap can't apply sub-UID
+# ranges (SUID ignored, file caps ineffective in nested ns), so lchown for files like
+# /etc/shadow (0:42) fails with EINVAL. Ignoring chown lets layers unpack; Podman
+# remaps ownership at container run time via the container's own user namespace.
+RUN printf '[storage]\ndriver = "overlay"\n[storage.options]\nignore_chown_errors = "true"\n[storage.options.overlay]\nmount_program = "/usr/bin/fuse-overlayfs"\n' \
+    > /etc/containers/storage.conf
+
+# Run as UID 1000 so Podman takes the rootless code path (via newuidmap with
+# CAP_SETUID). Running as UID 0 causes Podman to bypass newuidmap and write
+# uid_map directly — a write that container_engine_t SELinux does not permit.
+# This matches the DevSpaces container-run SCC (runAsUser: MustRunAs uid: 1000).
+RUN useradd -u 1000 -m podman-user 2>/dev/null || usermod -u 1000 -d /home/podman-user $(id -nu 1000 2>/dev/null || echo existing) 2>/dev/null || true
+
+# subuid/subgid: written AFTER useradd because useradd appends a default entry
+# (podman-user:100000:65536) that is invalid inside a CRI-O pod user namespace
+# (only UIDs 0-65535 are available). Overwrite with the correct range so newuidmap
+# can write the extended uid_map (0:1000:1 + 1:1001:64534) for inner containers,
+# making all 65535 container UIDs — including UID 999 (postgres) — representable.
+# IMPORTANT: the CI job's before_script must export USER=$(id -nu) so Podman looks
+# up the sub-uid range by username (podman-user) rather than by USER env ("default"),
+# which is the value the GitLab runner Kubernetes executor inherits from the base image.
+RUN echo "podman-user:1001:64534" > /etc/subuid && \
+    echo "podman-user:1001:64534" > /etc/subgid
+
+# Override openjdk-21's ENV HOME=/home/default — /home/podman-user is owned by UID 1000.
+ENV HOME=/home/podman-user
+
+USER 1000
+
+# To build and push to the OCP internal registry (run from example-ci/ directory):
+#   oc start-build gitlab-ci-java21-podman --from-dir=. --follow -n gitlab
+#
+# Or manually:
+#   REGISTRY=default-route-openshift-image-registry.apps.<cluster>
+#   podman build --platform linux/amd64 \
+#     -f Dockerfile.gitlab-ci-java21-podman \
+#     -t $REGISTRY/gitlab/gitlab-ci-java21-podman:latest .
+#   podman push $REGISTRY/gitlab/gitlab-ci-java21-podman:latest

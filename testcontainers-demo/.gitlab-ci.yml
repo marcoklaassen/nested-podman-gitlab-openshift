@@ -1,0 +1,31 @@
+include:
+  - remote: 'https://raw.githubusercontent.com/marcoklaassen/nested-podman-gitlab-openshift/worktree-testcontainers-demo/example-ci/.gitlab/ci/podman-setup.yml'
+
+stages:
+  - test
+
+variables:
+  MAVEN_OPTS: "-Dmaven.repo.local=$CI_PROJECT_DIR/.m2/repository"
+  # Quarkus DevServices picks up DOCKER_HOST automatically.
+  # DOCKER_HOST and TESTCONTAINERS_RYUK_DISABLED are injected globally
+  # by the runner config.toml — no need to repeat them here.
+
+integration-test:
+  stage: test
+  tags:
+    - nested-podman
+  image: image-registry.openshift-image-registry.svc:5000/gitlab/gitlab-ci-java21-podman:latest
+  cache:
+    key: "$CI_PROJECT_PATH"
+    paths:
+      - .m2/repository/
+  script:
+    - ./mvnw verify
+  artifacts:
+    when: always
+    paths:
+      - target/surefire-reports/
+      - target/failsafe-reports/
+    reports:
+      junit:
+        - target/failsafe-reports/TEST-*.xml

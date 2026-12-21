@@ -1,11 +1,29 @@
 default:
   before_script:
-    - mkdir -p /run/user/1000 /tmp/podman
-    - export XDG_RUNTIME_DIR=/run/user/1000
-    - nohup podman system service --time=0 unix:///tmp/podman/podman.sock \
-        >/tmp/podman/podman.log 2>&1 &
+    - mkdir -p /run/user/$(id -u) /tmp/podman
+    - export XDG_RUNTIME_DIR=/run/user/$(id -u)
+    # The GitLab runner may leave USER unset or set it to the base-image username
+    # ("default" in UBI9 openjdk). Podman looks up sub-uid ranges by USER value,
+    # but /etc/subuid has the entry keyed to "podman-user" (the UID 1000 account
+    # name in this CI image). Without the correct USER, newuidmap cannot find the
+    # sub-uid range and the inner container's uid_map stays at 0:1000:1 — leaving
+    # UID 999 (postgres) unrepresentable and chown returning EINVAL.
+    - export USER=$(id -nu)
+    # Confirm pod user namespace (uid_map) and SELinux context (container_engine_t).
+    - cat /proc/self/uid_map
+    - cat /proc/self/attr/current 2>/dev/null || true
+    - mkdir -p "${HOME}/.config/containers"
+    - printf '[storage]\ndriver = "overlay"\n[storage.options]\nignore_chown_errors = "true"\n[storage.options.overlay]\nmount_program = "/usr/bin/fuse-overlayfs"\n' > "${HOME}/.config/containers/storage.conf"
+    # Start Podman socket — USER must be correct before Podman daemon starts.
+    - nohup podman system service --time=0 unix:///tmp/podman/podman.sock >/tmp/podman/podman.log 2>&1 &
     - disown
-    - for i in $(seq 1 20); do
-        podman --url unix:///tmp/podman/podman.sock version >/dev/null 2>&1 \
-          && break; sleep 0.5;
-      done
+    - for i in $(seq 1 30); do podman --url unix:///tmp/podman/podman.sock version >/dev/null 2>&1 && break; sleep 1; done
+    - podman --url unix:///tmp/podman/podman.sock version || (cat /tmp/podman/podman.log; exit 1)
+    # Verify inner container gets extended uid_map covering UID 999 (postgres user).
+    - podman run --rm docker.io/busybox sh -c 'echo "inner uid_map:"; cat /proc/self/uid_map; id' 2>&1
+    # Pre-create PGDATA on the pod tmpfs. The Quarkus DevServices volume binding
+    # (application.properties) mounts this as /var/lib/postgresql/data. The postgres
+    # init process runs as container UID 0 (CAP_CHOWN in the inner user namespace)
+    # and chowns PGDATA to UID 999. With the extended uid_map, UID 999 is representable
+    # (container UID 999 -> pod UID 1999), so the kernel allows the chown.
+    - mkdir -p /tmp/pgdata && chmod 700 /tmp/pgdata

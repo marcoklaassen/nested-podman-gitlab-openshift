@@ -52,13 +52,18 @@ data:
         "io.kubernetes.cri-o.Devices" = "/dev/fuse,/dev/net/tun"
 
       # Build container security context.
-      # allowPrivilegeEscalation + SETUID/SETGID/CHOWN: required by newuidmap/newgidmap
-      # so rootless Podman can write uid_map when creating nested container user namespaces.
-      # proc_mount: sets procMount:Unmasked so CRI-O doesn't mask /proc for the
-      # nested container's private PID namespace. TOML key is "proc_mount" (not
-      # "proc_mount_type"). Confirmed sufficient in GitLab Runner 19.6+ — no
-      # MutatingAdmissionWebhook required.
+      # run_as_user = 1000: run as non-root so Podman takes the rootless code path
+      #   (uid 0 would cause Podman to bypass newuidmap and write uid_map directly —
+      #    blocked by the container_engine_t SELinux type on this SCC).
+      # allow_privilege_escalation + SETUID/SETGID: required so newuidmap's file
+      #   capability cap_setuid=ep stays effective when exec'd from the CI job.
+      #   newuidmap writes the extended uid_map (0:1000:1 + 1:1001:64534) for inner
+      #   containers, making all container UIDs 0-64534 — including UID 999 (postgres)
+      #   — representable in the pod's user namespace (uid_map 0-65535).
+      # CHOWN: needed for the job's own fuse-overlayfs writes inside the pod.
+      # proc_mount: Unmasked so CRI-O doesn't mask /proc for nested containers.
       [runners.kubernetes.build_container_security_context]
+        run_as_user = 1000
         allow_privilege_escalation = true
         proc_mount = "Unmasked"
 
