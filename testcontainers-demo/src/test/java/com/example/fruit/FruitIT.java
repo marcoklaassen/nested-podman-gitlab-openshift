@@ -3,7 +3,6 @@ package com.example.fruit;
 import io.quarkus.test.common.DevServicesContext;
 import io.quarkus.test.junit.QuarkusIntegrationTest;
 import io.restassured.http.ContentType;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
@@ -35,16 +34,17 @@ class FruitIT implements DevServicesContext.ContextAware {
 
     @Override
     public void setIntegrationTestContext(DevServicesContext context) {
-        // DevServices injects the Keycloak realm URL after the container starts.
+        // Quarkus Keycloak DevServices exposes the test-client realm URL under the
+        // "client." prefix key — different from the app's own quarkus.oidc.auth-server-url.
+        // Fallback: construct from keycloak.url + keycloak.realms (also in DevServicesContext).
         keycloakAuthServerUrl = context.devServicesProperties()
-                .getOrDefault("quarkus.oidc.auth-server-url", "");
-    }
-
-    @BeforeEach
-    void ensureKeycloakUrl() {
-        if (keycloakAuthServerUrl == null || keycloakAuthServerUrl.isBlank()) {
-            throw new IllegalStateException(
-                "quarkus.oidc.auth-server-url not set by DevServices — Keycloak did not start");
+                .get("client.quarkus.oidc.auth-server-url");
+        if (keycloakAuthServerUrl == null) {
+            String base = context.devServicesProperties().get("keycloak.url");
+            String realms = context.devServicesProperties().getOrDefault("keycloak.realms", "quarkus");
+            if (base != null) {
+                keycloakAuthServerUrl = base + "/realms/" + realms.split(",")[0].trim();
+            }
         }
     }
 
