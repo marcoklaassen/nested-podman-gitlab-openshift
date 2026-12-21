@@ -5,6 +5,9 @@ default:
     # Confirm pod user namespace (uid_map) and SELinux context (container_engine_t).
     - cat /proc/self/uid_map
     - cat /proc/self/attr/current 2>/dev/null || true
+    # Verify crun file capabilities are visible inside the pod user namespace.
+    # VFS_CAP_REVISION_3 caps set outside the user namespace are ignored inside it.
+    - getcap /usr/bin/crun || true
     # overlay + fuse-overlayfs. The job runs as pod UID 0 (user-namespace root), giving
     # fuse-overlayfs full effective capabilities including CAP_CHOWN so it can correctly
     # chown any container file to any UID — no uid_map tricks needed.
