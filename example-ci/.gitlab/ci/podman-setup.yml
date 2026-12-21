@@ -33,9 +33,11 @@ default:
     # "time=" so do NOT grep; without filtering we see the actual newuidmap call and result.
     - podman --log-level=debug unshare -- sh -c 'echo "uid_map:"; cat /proc/self/uid_map; echo "gid_map:"; cat /proc/self/gid_map; id' 2>&1
     # Build custom postgres image with postgres UID changed from 999 to 1000.
-    # fuse-overlayfs runs as pod UID 1000. Linux lchown allows "chown(path, X)" without
-    # CAP_CHOWN when the new UID X equals the caller's UID — so chown(path, 1000, 1000)
-    # by fuse-overlayfs (UID 1000) succeeds. With postgres UID = 999 it fails (EINVAL).
+    # --userns=host: build container uses the pod user namespace (UIDs 0-65535 valid).
+    # Without it, podman build creates its own user namespace with uid_map "0 1000 1" —
+    # only UID 0 is mapped, so chown to any other UID returns EINVAL.
+    # fuse-overlayfs runs as pod UID 1000. Linux allows lchown(path,X,X) without CAP_CHOWN
+    # when new UID X equals the caller's UID, so chown(path,1000,1000) succeeds.
     - mkdir -p /tmp/postgres-build
     - printf 'FROM docker.io/postgres:14\nRUN usermod -u 1000 postgres && groupmod -g 1000 postgres && chown -R postgres:postgres /var/lib/postgresql /var/run/postgresql\n' > /tmp/postgres-build/Dockerfile
-    - podman build -t localhost/postgres-uid1000:14 /tmp/postgres-build
+    - podman build --userns=host -t localhost/postgres-uid1000:14 /tmp/postgres-build
