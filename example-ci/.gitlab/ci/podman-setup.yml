@@ -23,16 +23,17 @@ default:
     - for i in $(seq 1 30); do podman --url unix:///tmp/podman/podman.sock version >/dev/null 2>&1 && break; sleep 1; done
     - podman --url unix:///tmp/podman/podman.sock version || (cat /tmp/podman/podman.log; exit 1)
     # Verify userns=host: inner container must show the pod's uid_map (not 0:1000:1).
-    - echo "HOME=$HOME; uid=$(id -u)"
-    - cat "${HOME}/.config/containers/containers.conf"
+    - echo "id=$(id); username=$(id -nu)"
+    - echo "/etc/subuid:"; cat /etc/subuid
+    - echo "/etc/subgid:"; cat /etc/subgid
     - echo "pod uid_map:"; cat /proc/self/uid_map
     - echo "crun caps:"; getcap /usr/bin/crun || true
-    - echo "shell CapBnd:"; grep CapBnd /proc/self/status || true
-    # Test userns=host via containers.conf default and explicit flag.
-    - podman run --rm docker.io/busybox sh -c 'echo "default userns uid_map:"; cat /proc/self/uid_map' 2>&1
-    - podman run --userns=host --rm docker.io/busybox sh -c 'echo "explicit --userns=host uid_map:"; cat /proc/self/uid_map' 2>&1 || echo "userns=host FAILED (see above)"
-    # Test --userns=keep-id: maps caller (pod UID 1000) to container UID 1000.
-    - podman run --userns=keep-id --rm docker.io/busybox sh -c 'echo "keep-id uid_map:"; cat /proc/self/uid_map; id' 2>&1
+    # podman info shows whether Podman found subuid entries for this user.
+    - podman info 2>&1 | grep -i 'subuids\|subgids\|IdMappings\|rootless' || true
+    # Default run — does Podman use extended uid_map from /etc/subuid?
+    - podman run --rm docker.io/busybox sh -c 'echo "default uid_map:"; cat /proc/self/uid_map' 2>&1
+    # Explicit subuid range — force Podman to use newuidmap for extended range.
+    - podman run --userns=auto --rm docker.io/busybox sh -c 'echo "auto uid_map:"; cat /proc/self/uid_map' 2>&1 || echo "userns=auto FAILED"
     # Pre-create PGDATA on the pod tmpfs. The Quarkus Dev Services volume binding
     # (application.properties) mounts this as /var/lib/postgresql/data inside the
     # postgres container. Bind mounts bypass fuse-overlayfs: chown calls go directly
