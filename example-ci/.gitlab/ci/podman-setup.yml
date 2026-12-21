@@ -23,7 +23,11 @@ default:
     - for i in $(seq 1 30); do podman --url unix:///tmp/podman/podman.sock version >/dev/null 2>&1 && break; sleep 1; done
     - podman --url unix:///tmp/podman/podman.sock version || (cat /tmp/podman/podman.log; exit 1)
     # Verify userns=host: inner container must show the pod's uid_map (not 0:1000:1).
-    - podman run --rm docker.io/busybox sh -c 'echo "inner uid_map:"; cat /proc/self/uid_map; id' 2>&1
+    - echo "pod uid_map:"; cat /proc/self/uid_map
+    - echo "crun caps:"; getcap /usr/bin/crun || true
+    - echo "shell caps:"; grep CapBnd /proc/self/status || true
+    - podman run --rm docker.io/busybox sh -c 'echo "inner uid_map (containers.conf userns=host):"; cat /proc/self/uid_map; id' 2>&1
+    - podman run --userns=host --rm docker.io/busybox sh -c 'echo "inner uid_map (--userns=host):"; cat /proc/self/uid_map; id' 2>&1
     # Pre-create PGDATA on the pod tmpfs. The Quarkus Dev Services volume binding
     # (application.properties) mounts this as /var/lib/postgresql/data inside the
     # postgres container. Bind mounts bypass fuse-overlayfs: chown calls go directly
