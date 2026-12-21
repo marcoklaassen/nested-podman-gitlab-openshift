@@ -1,6 +1,5 @@
 package com.example.fruit;
 
-import io.quarkus.test.common.DevServicesContext;
 import io.quarkus.test.junit.QuarkusIntegrationTest;
 import io.restassured.http.ContentType;
 import org.junit.jupiter.api.Test;
@@ -31,43 +30,13 @@ import static org.hamcrest.Matchers.notNullValue;
  * On OpenShift the container runtime is rootless Podman, reached via
  * DOCKER_HOST=unix:///tmp/podman/podman.sock (injected by runner config.toml).
  * No test-code change is needed; Testcontainers picks up DOCKER_HOST transparently.
+ *
+ * DevServices properties are injected as Java system properties into the failsafe
+ * JVM by the Quarkus Maven plugin (DevServicesContext.ContextAware is NOT called
+ * for @QuarkusIntegrationTest — that interface only works in @QuarkusTest).
  */
 @QuarkusIntegrationTest
-class FruitIT implements DevServicesContext.ContextAware {
-
-    private String keycloakAuthServerUrl;
-
-    @Override
-    public void setIntegrationTestContext(DevServicesContext context) {
-        Map<String, String> props = context.devServicesProperties();
-
-        // Log available keys to aid future debugging.
-        System.err.println("[FruitIT] DevServicesContext keys: " + props.keySet());
-
-        // Quarkus Keycloak DevServices exposes multiple keys depending on the version.
-        // Try each known key in preference order.
-        keycloakAuthServerUrl = props.get("client.quarkus.oidc.auth-server-url");
-
-        if (keycloakAuthServerUrl == null) {
-            keycloakAuthServerUrl = props.get("quarkus.oidc.auth-server-url");
-        }
-
-        if (keycloakAuthServerUrl == null) {
-            String base = props.get("keycloak.url");
-            if (base != null) {
-                String realm = props.getOrDefault("keycloak.realms", "quarkus").split(",")[0].trim();
-                keycloakAuthServerUrl = base + "/realms/" + realm;
-            }
-        }
-
-        // Last resort: system properties (Quarkus also injects DevServices config there).
-        if (keycloakAuthServerUrl == null) {
-            keycloakAuthServerUrl = System.getProperty("quarkus.oidc.auth-server-url",
-                    System.getProperty("client.quarkus.oidc.auth-server-url"));
-        }
-
-        System.err.println("[FruitIT] keycloakAuthServerUrl=" + keycloakAuthServerUrl);
-    }
+class FruitIT {
 
     // ── Security ──────────────────────────────────────────────────────────────
 
@@ -134,15 +103,13 @@ class FruitIT implements DevServicesContext.ContextAware {
     }
 
     private String obtainToken(String username, String password) {
-        Objects.requireNonNull(keycloakAuthServerUrl,
-            "Keycloak auth server URL could not be resolved from DevServicesContext or system properties");
+        // The Quarkus Maven plugin injects DevServices config as system properties
+        // into the failsafe JVM. Try the known Keycloak property keys.
+        String authServerUrl = resolveAuthServerUrl();
+        String tokenEndpoint = authServerUrl + "/protocol/openid-connect/token";
+        System.out.println("[FruitIT] Requesting token from: " + tokenEndpoint);
 
-        String tokenEndpoint = keycloakAuthServerUrl + "/protocol/openid-connect/token";
-        System.err.println("[FruitIT] Requesting token from: " + tokenEndpoint);
-
-        // Use Java's native HttpClient instead of RestAssured to avoid RestAssured
-        // prepending its configured baseUri (the app URL) when the constructed
-        // tokenEndpoint string looks like a relative path.
+        // Use Java's native HttpClient to avoid RestAssured prepending the app baseUri.
         try {
             String formData = "grant_type=password&username=" + username + "&password=" + password
                     + "&client_id=quarkus-client&client_secret=secret";
@@ -156,8 +123,7 @@ class FruitIT implements DevServicesContext.ContextAware {
                 HttpResponse.BodyHandlers.ofString()
             );
 
-            System.err.println("[FruitIT] Token response: " + response.statusCode()
-                + " " + response.body().substring(0, Math.min(120, response.body().length())));
+            System.out.println("[FruitIT] Token response status: " + response.statusCode());
 
             if (response.statusCode() != 200) {
                 throw new RuntimeException("Token request failed: "
@@ -173,5 +139,40 @@ class FruitIT implements DevServicesContext.ContextAware {
         } catch (Exception e) {
             throw new RuntimeException("Failed to obtain token from " + tokenEndpoint, e);
         }
+    }
+
+    private static String resolveAuthServerUrl() {
+        // Quarkus Maven plugin sets these system properties for the failsafe JVM.
+        String url = System.getProperty("quarkus.oidc.auth-server-url");
+        if (url != null) {
+            System.out.println("[FruitIT] using quarkus.oidc.auth-server-url=" + url);
+            return url;
+        }
+
+        url = System.getProperty("client.quarkus.oidc.auth-server-url");
+        if (url != null) {
+            System.out.println("[FruitIT] using client.quarkus.oidc.auth-server-url=" + url);
+            return url;
+        }
+
+        String base = System.getProperty("keycloak.url");
+        if (base != null) {
+            String realm = System.getProperty("keycloak.realms", "quarkus").split(",")[0].trim();
+            url = base + "/realms/" + realm;
+            System.out.println("[FruitIT] constructed keycloakUrl=" + url);
+            return url;
+        }
+
+        // Dump all relevant system properties to aid diagnosis.
+        System.getProperties().forEach((k, v) -> {
+            String key = k.toString();
+            if (key.contains("keycloak") || key.contains("oidc") || key.contains("auth")) {
+                System.out.println("[FruitIT] sysprop " + key + "=" + v);
+            }
+        });
+
+        throw new IllegalStateException(
+            "Cannot determine Keycloak auth server URL from system properties. "
+            + "Check [FruitIT] sysprop lines above for available properties.");
     }
 }
