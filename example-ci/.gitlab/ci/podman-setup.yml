@@ -23,19 +23,31 @@ default:
     # fails (the reason appears in the debug output below). With pod UIDs 0-65535 available,
     # the postgres:14 entrypoint can chown to UID 999 without receiving EINVAL.
     - printf '[containers]\nuserns = "host"\n' > "${HOME}/.config/containers/containers.conf"
-    # Start Podman socket.
-    - nohup podman system service --time=0 unix:///tmp/podman/podman.sock >/tmp/podman/podman.log 2>&1 &
+    # Start Podman socket with debug logging so we can inspect user-namespace decisions.
+    - nohup podman system service --log-level=debug --time=0 unix:///tmp/podman/podman.sock >/tmp/podman/podman.log 2>&1 &
     - disown
     # Wait up to 30 s; fail fast with the Podman log if it never appears.
     - for i in $(seq 1 30); do podman --url unix:///tmp/podman/podman.sock version >/dev/null 2>&1 && break; sleep 1; done
     - podman --url unix:///tmp/podman/podman.sock version || (cat /tmp/podman/podman.log; exit 1)
-    # Debug: show uid_map inside podman unshare — Podman 5.x prefixes every debug line with
-    # "time=" so do NOT grep; without filtering we see the actual newuidmap call and result.
-    - podman --log-level=debug unshare -- sh -c 'echo "uid_map:"; cat /proc/self/uid_map; echo "gid_map:"; cat /proc/self/gid_map; id' 2>&1
+    # === uid_map diagnostics ===
+    # crun file capabilities: cap_setuid=ep is required for crun to setuid(0) inside the pod
+    # user namespace (needed when userns=host so the container can start as pod UID 0).
+    - getcap /usr/bin/crun || echo "crun has no file caps"
+    # CLI, default (containers.conf userns=host should apply):
+    - 'podman run --rm docker.io/busybox sh -c "echo CLI-default uid_map:; cat /proc/self/uid_map; id" 2>&1 || true'
+    # CLI, explicit --userns=host (baseline for what userns=host looks like):
+    - 'podman run --userns=host --rm docker.io/busybox sh -c "echo CLI-host uid_map:; cat /proc/self/uid_map; id" 2>&1 || true'
+    # Socket API, default (what Testcontainers sees — does containers.conf apply here?):
+    - 'podman --url unix:///tmp/podman/podman.sock run --rm docker.io/busybox sh -c "echo SOCKET-default uid_map:; cat /proc/self/uid_map; id" 2>&1 || true'
+    # Socket API, explicit --userns=host (proves whether userns=host can work via the socket):
+    - 'podman --url unix:///tmp/podman/podman.sock run --userns=host --rm docker.io/busybox sh -c "echo SOCKET-host uid_map:; cat /proc/self/uid_map; id" 2>&1 || true'
+    # Show the last 60 lines of the daemon log so we can see user-namespace debug messages.
+    - tail -60 /tmp/podman/podman.log || true
     # Pre-create the PGDATA directory on the pod's tmpfs (owned by pod UID 1000).
     # This directory is bind-mounted into the postgres container as /var/lib/postgresql/data
     # (see quarkus.datasource.devservices.volumes in application.properties).
-    # Bind mounts bypass fuse-overlayfs: chown on a bind-mounted path is performed by the
-    # calling process (container UID 0 = pod UID 0, which has CAP_CHOWN in the pod user
-    # namespace), so chown to UID 999 (postgres) works without fuse-overlayfs involvement.
+    # Bind mounts bypass fuse-overlayfs: chown on a bind-mounted path is handled by the
+    # calling process directly by the kernel (not fuse-overlayfs). With userns=host the
+    # container's root is pod UID 0 (which has CAP_CHOWN in the pod user namespace), so
+    # chown to UID 999 (postgres) succeeds.
     - mkdir -p /tmp/pgdata && chmod 700 /tmp/pgdata
