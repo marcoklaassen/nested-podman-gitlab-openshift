@@ -1,0 +1,51 @@
+# Tekton Pipeline wrapping the integration-test Task.
+#
+# GitLab equivalent: the stages: declaration in .gitlab-ci.yml (3 lines).
+# In GitLab a single-stage pipeline with one job needs no explicit pipeline
+# wrapper — the .gitlab-ci.yml IS the pipeline definition. In Tekton, the
+# Pipeline object is mandatory boilerplate to wire workspaces and Tasks.
+#
+# Note: CI triggering on git push requires additional Tekton Triggers objects
+# (EventListener, TriggerBinding, TriggerTemplate, Route) — roughly 4 more
+# YAML files and a webhook registration in the git server. GitLab provides
+# this automatically for all pipelines without any configuration.
+apiVersion: tekton.dev/v1
+kind: Pipeline
+metadata:
+  name: fruit-service-ci
+  namespace: tekton-demo
+spec:
+  workspaces:
+    - name: source
+    - name: maven-cache
+
+  tasks:
+    - name: clone
+      taskRef:
+        resolver: cluster
+        params:
+          - name: kind
+            value: task
+          - name: name
+            value: git-clone
+          - name: namespace
+            value: tekton-pipelines
+      workspaces:
+        - name: output
+          workspace: source
+      params:
+        - name: url
+          value: https://gitlab.apps.ocp4.klaassen.click/root/fruit-service.git
+        - name: revision
+          value: main
+
+    - name: integration-test
+      taskRef:
+        name: quarkus-integration-test
+      runAfter:
+        - clone
+      workspaces:
+        - name: source
+          workspace: source
+        - name: maven-cache
+          workspace: maven-cache

@@ -1,0 +1,16 @@
+# Persistent Maven local repository cache.
+# GitLab equivalent: the runner's built-in cache: key/paths abstraction,
+# which manages upload/download transparently per pipeline. In Tekton you
+# provision a PVC once and reference it in every PipelineRun — simpler for
+# a fixed cluster but requires manual lifecycle management (resize, cleanup).
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: maven-cache
+  namespace: tekton-demo
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 5Gi

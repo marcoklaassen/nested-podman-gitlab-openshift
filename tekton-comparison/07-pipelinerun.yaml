@@ -1,0 +1,46 @@
+# Manual PipelineRun — the equivalent of pushing a commit to GitLab.
+#
+# In GitLab: `git push` triggers the pipeline automatically.
+# In Tekton:  the developer or platform team must apply this YAML, or set up
+# Tekton Triggers (EventListener + TriggerBinding + TriggerTemplate + Route)
+# to automate it on push — which requires 4 additional YAML files and a
+# webhook configured in the git server.
+#
+# Key: the security context settings that the GitLab runner applies globally
+# via config.toml must be repeated here via podTemplate on every PipelineRun.
+# If you forget hostUsers, the user namespace is NOT created and rootless
+# Podman will fail — there is no central "runner config" to fall back to.
+apiVersion: tekton.dev/v1
+kind: PipelineRun
+metadata:
+  generateName: fruit-service-ci-
+  namespace: tekton-demo
+spec:
+  pipelineRef:
+    name: fruit-service-ci
+
+  taskRunTemplate:
+    serviceAccountName: tekton-fruit-service
+    podTemplate:
+      # Put each TaskRun pod in its own Linux user namespace — equivalent to
+      # host_users = false in GitLab Runner config.toml. Required for rootless
+      # Podman-in-Podman to work. Must be set on every PipelineRun/TaskRun;
+      # there is no cluster-wide "runner default" in Tekton.
+      hostUsers: false
+      annotations:
+        # Expose /dev/fuse (fuse-overlayfs) and /dev/net/tun (container networking).
+        # GitLab equivalent: [runners.kubernetes.pod_annotations] in config.toml.
+        io.kubernetes.cri-o.Devices: "/dev/fuse,/dev/net/tun"
+
+  workspaces:
+    - name: source
+      volumeClaimTemplate:
+        spec:
+          accessModes:
+            - ReadWriteOnce
+          resources:
+            requests:
+              storage: 1Gi
+    - name: maven-cache
+      persistentVolumeClaim:
+        claimName: maven-cache

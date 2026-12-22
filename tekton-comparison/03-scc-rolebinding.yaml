@@ -1,0 +1,18 @@
+# Grant the Tekton jobs SA permission to use the nested-podman SCC.
+# GitLab equivalent: gitlab-runner/03-scc-rolebinding-jobs.yaml
+# In GitLab the runner manager SA already has this permission cluster-wide;
+# in Tekton each application namespace needs its own binding.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: tekton-fruit-service-nested-podman
+  namespace: tekton-demo
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  # OCP auto-creates a ClusterRole per SCC named system:openshift:scc:<name>
+  name: system:openshift:scc:tekton-nested-podman
+subjects:
+  - kind: ServiceAccount
+    name: tekton-fruit-service
+    namespace: tekton-demo

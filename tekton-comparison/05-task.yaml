@@ -1,0 +1,110 @@
+# Tekton Task: run Quarkus Testcontainers integration tests with rootless
+# nested Podman on OpenShift.
+#
+# GitLab equivalent: the entire developer-facing pipeline is two files:
+#   - example-ci/.gitlab/ci/podman-setup.yml   (platform team maintains)
+#   - testcontainers-demo/.gitlab-ci.yml        (32 lines, developer writes)
+#
+# In Tekton there is no built-in "include shared CI template" mechanism.
+# The Podman setup logic (19 lines in podman-setup.yml) must be embedded
+# directly in the Task script, or extracted into a separate "setup" Task
+# that every application Task must chain via a Pipeline (see 06-pipeline.yaml).
+#
+# Key design decisions:
+# - Single step: Podman socket starts in the background within the step,
+#   mirroring GitLab's before_script + script model in one container.
+# - hostUsers: false set via podTemplate (Kubernetes 1.30+ / OCP 4.17+).
+#   GitLab Runner sets this automatically via host_users = false in config.toml.
+# - procMount: Unmasked, capabilities, SELinux type must be explicit per step.
+#   GitLab Runner applies these via config.toml to all job pods automatically.
+# - CRI-O device annotations (fuse, tun) set via podTemplate.annotations.
+#   GitLab Runner sets these via [runners.kubernetes.pod_annotations].
+# - emptyDir volumes for /var/lib/containers and /run (Memory-backed tmpfs).
+#   GitLab Runner declares these in [[runners.kubernetes.volumes.empty_dir]].
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: quarkus-integration-test
+  namespace: tekton-demo
+spec:
+  workspaces:
+    - name: source
+      description: Git checkout of the application source
+    - name: maven-cache
+      description: Persistent Maven local repository (~/.m2)
+
+  stepTemplate:
+    # Applied to every step — mirrors [runners.kubernetes.build_container_security_context]
+    securityContext:
+      runAsUser: 1000
+      allowPrivilegeEscalation: true
+      procMount: Unmasked
+      capabilities:
+        add: ["SETUID", "SETGID", "CHOWN"]
+      seLinuxOptions:
+        type: container_engine_t
+
+  steps:
+    - name: run-integration-tests
+      image: image-registry.openshift-image-registry.svc:5000/gitlab/gitlab-ci-java21-podman:latest
+      workingDir: $(workspaces.source.path)
+      env:
+        - name: DOCKER_HOST
+          value: unix:///tmp/podman/podman.sock
+        - name: TESTCONTAINERS_RYUK_DISABLED
+          value: "true"
+        - name: DOCKER_TLS_CERTDIR
+          value: ""
+        - name: MAVEN_OPTS
+          value: "-Dmaven.repo.local=$(workspaces.maven-cache.path)/repository"
+      volumeMounts:
+        - name: containers-storage
+          mountPath: /var/lib/containers
+        - name: podman-run
+          mountPath: /run
+      script: |
+        #!/bin/bash
+        set -euo pipefail
+
+        # ── Podman setup (mirrors example-ci/.gitlab/ci/podman-setup.yml) ──────
+        # In GitLab this is a shared include; here it must be inlined or extracted
+        # into a separate Task chained via a Pipeline.
+        mkdir -p /run/user/$(id -u) /tmp/podman
+        export XDG_RUNTIME_DIR=/run/user/$(id -u)
+        export USER=$(id -nu)
+
+        cat /proc/self/uid_map
+        cat /proc/self/attr/current 2>/dev/null || true
+
+        mkdir -p "${HOME}/.config/containers"
+        printf '[storage]\ndriver = "overlay"\n[storage.options]\nignore_chown_errors = "true"\n[storage.options.overlay]\nmount_program = "/usr/bin/fuse-overlayfs"\n' \
+          > "${HOME}/.config/containers/storage.conf"
+
+        nohup podman system service --time=0 unix:///tmp/podman/podman.sock \
+          >/tmp/podman/podman.log 2>&1 &
+        disown
+        for i in $(seq 1 30); do
+          podman --url unix:///tmp/podman/podman.sock version >/dev/null 2>&1 && break
+          sleep 1
+        done
+        podman --url unix:///tmp/podman/podman.sock version \
+          || (cat /tmp/podman/podman.log; exit 1)
+
+        podman run --rm docker.io/busybox sh -c \
+          'echo "inner uid_map:"; cat /proc/self/uid_map; id' 2>&1
+
+        mkdir -p /tmp/pgdata && chmod 700 /tmp/pgdata
+        # ── end Podman setup ──────────────────────────────────────────────────
+
+        # Run the integration tests (equivalent of .gitlab-ci.yml script:)
+        ./mvnw verify
+
+  volumes:
+    # Memory-backed tmpfs for container storage and runtime — mirrors
+    # [[runners.kubernetes.volumes.empty_dir]] entries in GitLab config.toml.
+    - name: containers-storage
+      emptyDir:
+        medium: Memory
+    - name: podman-run
+      emptyDir:
+        medium: Memory
