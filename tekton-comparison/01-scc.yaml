@@ -1,0 +1,63 @@
+# Custom SCC for Tekton TaskRun pods needing nested container capabilities.
+#
+# Identical security requirements to gitlab-runner/02b-scc-jobs.yaml — this
+# is the core point: the PLATFORM security model is the same for both CI
+# systems. Tekton just requires the developer/platform team to wire it up
+# explicitly (SA + RoleBinding below) rather than having the runner handle it.
+#
+# Security model: TaskRun pods run in their own Linux user namespace
+# (hostUsers: false in podTemplate). Inside that user namespace the pod
+# appears as root, so container_engine_t processes can mount proc for nested
+# container namespaces. SETUID/SETGID are needed for newuidmap/newgidmap.
+# seccompProfiles: ['*'] allows Unconfined seccomp so mount syscalls work.
+apiVersion: security.openshift.io/v1
+kind: SecurityContextConstraints
+metadata:
+  name: tekton-nested-podman
+  annotations:
+    kubernetes.io/description: >-
+      SCC for Tekton TaskRun pods with nested-container capabilities.
+      Equivalent to gitlab-runner-nested — same security level, same rationale.
+allowHostDirVolumePlugin: false
+allowHostIPC: false
+allowHostNetwork: false
+allowHostPID: false
+allowHostPorts: false
+allowPrivilegeEscalation: true
+allowPrivilegedContainer: false
+allowedCapabilities:
+  - SETUID
+  - SETGID
+  - CHOWN
+allowedProcMountTypes:
+  - Unmasked
+defaultAddCapabilities: null
+requiredDropCapabilities: null
+# RunAsAny: with hostUsers:false the pod is in its own user namespace
+# (UID/GID 0-65535 inside), so a namespace-range GID like 1000830000 is not
+# representable inside the user namespace and causes CRI-O to fail with EINVAL.
+fsGroup:
+  type: RunAsAny
+groups: []
+users: []
+readOnlyRootFilesystem: false
+runAsUser:
+  type: RunAsAny
+userNamespaceLevel: RequirePodLevel
+seLinuxContext:
+  type: MustRunAs
+  seLinuxOptions:
+    type: container_engine_t
+seccompProfiles:
+  - '*'
+supplementalGroups:
+  type: RunAsAny
+volumes:
+  - configMap
+  - csi
+  - downwardAPI
+  - emptyDir
+  - ephemeral
+  - persistentVolumeClaim
+  - projected
+  - secret

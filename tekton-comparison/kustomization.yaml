@@ -1,0 +1,12 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - 00-namespace.yaml
+  - 01-scc.yaml
+  - 02-serviceaccount.yaml
+  - 03-scc-rolebinding.yaml
+  - 04-pvc.yaml
+  - 05-task.yaml
+  - 06-pipeline.yaml
+  # 07-pipelinerun.yaml intentionally excluded from kustomization —
+  # apply it manually to trigger a run: oc create -f 07-pipelinerun.yaml
